@@ -2,7 +2,8 @@
 
 A Streamlit application backed by FastAPI for querying PDF and Excel documents.
 
-- PDF documents use a RAG pipeline: text chunking, Gemini embeddings, vector similarity retrieval, and answer generation.
+- PDF documents use a RAG-style pipeline: text chunking, Gemini embeddings, vector similarity retrieval, and answer generation.
+- PDF chunks and embeddings are currently kept in process memory and temporary JSON/NumPy files; this project does not currently use a vector database.
 - Excel workbooks are loaded into temporary SQLite tables.
 - Users can enter read-only SQLite SQL directly or describe a question in natural language.
 - Gemini can translate natural-language questions into SQLite SQL and explain query results.
@@ -38,8 +39,40 @@ Direct SQL execution is restricted to `SELECT` and `WITH` statements. Write and 
 - **Data:** pandas, openpyxl, xlrd, SQLite
 - **PDF parsing:** pypdf
 - **AI:** Gemini through Google's OpenAI-compatible API
-- **RAG retrieval:** NumPy cosine similarity over locally stored embeddings
+- **RAG retrieval:** NumPy cosine similarity over embeddings held in process memory
+- **Temporary PDF RAG files:** chunk JSON and compressed NumPy embedding files
+- **Excel database:** SQLite temporary databases
 - **HTTP client:** OpenAI Python SDK
+
+## Data and storage
+
+The application uses several different storage locations.
+
+### PDF RAG
+
+PDF RAG does not use a traditional vector database such as FAISS, Chroma, Pinecone, or Qdrant. The backend currently:
+
+1. Extracts text and creates chunks.
+2. Requests embeddings from Gemini.
+3. Keeps the chunks and NumPy embeddings in the process-local `documents` dictionary.
+4. Writes chunk JSON and compressed embedding `.npz` files under the system temporary directory.
+5. Computes cosine similarity using NumPy to retrieve the top matching chunks.
+
+PDF RAG files are temporary and restart/process-bound in practice. The `.json` and `.npz` files are written for temporary persistence, but the query path primarily relies on the data loaded in memory. Restarting the FastAPI process can make its process-local `documents` entries unavailable unless the application is changed to reload this data.
+
+### Excel
+
+Excel sheets are loaded into temporary SQLite databases under the system temporary directory. SQLite is the database used for direct SQL and natural-language-to-SQL Excel queries.
+
+### Session metadata
+
+The `documents` dictionary in [backend/main.py](/D:/Git_Upload_Rag/backend/main.py) holds document metadata for the running FastAPI process. It is not a durable database and is cleared when the backend restarts.
+
+### Gemini
+
+Gemini is an external API used for chat completions and embeddings. It is not the application's vector or relational database.
+
+For restart-persistent or production RAG deployment, the temporary JSON/NumPy approach should be replaced or supplemented with a managed vector database or a durable vector index plus persistent chunk metadata.
 
 ## Project structure
 
@@ -55,6 +88,8 @@ Git_Upload_Rag/
 ```
 
 `Rag_venv/` is an optional local virtual environment and should not be committed.
+
+The system temporary directory used by the backend can contain PDF uploads, chunk JSON, embedding `.npz` files, and Excel SQLite databases. The exact location is platform-specific.
 
 ## Prerequisites
 
@@ -176,7 +211,7 @@ API_URL=http://localhost:8000
 4. Enter a question.
 5. Select **Ask Gemini**.
 
-The answer is generated from the PDF chunks most similar to the question. Retrieved chunks are selected using cosine similarity against Gemini embeddings and returned with page references and scores.
+The answer is generated from the PDF chunks most similar to the question. Retrieved chunks are selected using NumPy cosine similarity against Gemini embeddings and returned with page references and scores. This is RAG-style retrieval, but the current implementation does not use an external vector database.
 
 ### Excel natural-language workflow
 
@@ -249,7 +284,8 @@ Only a subset of SQLite features is appropriate for a read-only user interface. 
 - Restrict Gemini and application network access appropriately.
 - Do not expose FastAPI directly to untrusted networks without authentication.
 - The current document store is process-local and in-memory.
-- Uploaded files and temporary SQLite databases should be cleaned up in production.
+- Uploaded PDFs, chunk JSON, embedding `.npz` files, and temporary SQLite databases should be cleaned up in production.
+- Persistent vector data or a vector database should replace or supplement temporary NumPy/JSON storage for restart-persistent RAG.
 - PDF text is sent to the configured Gemini model and should not be considered private unless the chosen API and account configuration meet your requirements.
 - Excel SQL is designed for read-only use, but untrusted SQL should be sandboxed with stronger controls than a keyword filter.
 - Natural-language SQL generation can produce invalid or unexpected SQL; Gemini output should be treated as untrusted input.
