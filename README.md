@@ -380,6 +380,4 @@ git commit -m "Ignore environment configuration"
 
 Do not reuse or commit a key that was previously exposed.
 
-## License
 
-Add a license appropriate for your project before distributing or publishing it.
