@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+streamlit
+python-multipart
+pandas
+openpyxl
+xlrd
+pypdf
+openai
+httpx
+python-dotenv
