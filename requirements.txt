@@ -3,6 +3,7 @@ uvicorn[standard]
 streamlit
 python-multipart
 pandas
+numpy
 openpyxl
 xlrd
 pypdf

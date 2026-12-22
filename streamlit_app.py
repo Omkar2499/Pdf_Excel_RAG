@@ -63,6 +63,14 @@ if st.session_state.kind == "pdf":
         if result:
             st.subheader("Answer")
             st.write(result["answer"])
+            if result.get("retrieved_chunks"):
+                with st.expander("Retrieved RAG context"):
+                    for index, chunk in enumerate(result["retrieved_chunks"], start=1):
+                        st.markdown(
+                            f"**{index}. Page {chunk['page']} "
+                            f"(similarity: {chunk['score']:.4f})**"
+                        )
+                        st.write(chunk["text"])
 else:
     mode = st.radio("Excel query mode", ["Natural language", "SQL"], horizontal=True)
     if mode == "Natural language":

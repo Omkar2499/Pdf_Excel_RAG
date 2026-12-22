@@ -3,9 +3,11 @@ import re
 import sqlite3
 import tempfile
 import uuid
+import json
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -58,6 +60,58 @@ def gemini_text(prompt: str) -> str:
     return response.choices[0].message.content or ""
 
 
+def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 200):
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return []
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = min(start + chunk_size, len(text))
+        if end < len(text):
+            boundary = text.rfind(" ", start + int(chunk_size * 0.7), end)
+            if boundary > start:
+                end = boundary
+        chunks.append(text[start:end].strip())
+        if end >= len(text):
+            break
+        start = max(end - overlap, start + 1)
+    return chunks
+
+
+def gemini_embeddings(texts: list[str]) -> np.ndarray:
+    if not texts:
+        return np.empty((0, 0), dtype=np.float32)
+    client = get_gemini_client()
+    model = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+    vectors = []
+    batch_size = 64
+    for start in range(0, len(texts), batch_size):
+        response = client.embeddings.create(
+            model=model,
+            input=texts[start:start + batch_size],
+        )
+        vectors.extend([item.embedding for item in response.data])
+    embeddings = np.asarray(vectors, dtype=np.float32)
+    norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+    return embeddings / np.clip(norms, 1e-12, None)
+
+
+def retrieve_chunks(document: dict, question: str, top_k: int = 5):
+    query_embedding = gemini_embeddings([question])[0]
+    embeddings = document["embeddings"]
+    scores = embeddings @ query_embedding
+    ranked = np.argsort(-scores)[:top_k]
+    return [
+        {
+            "text": document["chunks"][int(index)]["text"],
+            "page": document["chunks"][int(index)]["page"],
+            "score": float(scores[int(index)]),
+        }
+        for index in ranked
+    ]
+
+
 def safe_table_name(name: str) -> str:
     name = re.sub(r"[^0-9A-Za-z_]", "_", name).strip("_")
     if not name:
@@ -82,12 +136,36 @@ async def upload_pdf(file: UploadFile = File(...)):
     path.write_bytes(await file.read())
     try:
         reader = PdfReader(str(path))
-        text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
+        chunks = []
+        for page_number, page in enumerate(reader.pages, start=1):
+            page_text = page.extract_text() or ""
+            for chunk in chunk_text(page_text):
+                chunks.append({"text": chunk, "page": page_number})
+        if not chunks:
+            raise HTTPException(status_code=400, detail="No extractable text was found in the PDF")
+        embeddings = gemini_embeddings([chunk["text"] for chunk in chunks])
     except Exception as exc:
+        if isinstance(exc, HTTPException):
+            raise
         raise HTTPException(status_code=400, detail=f"Could not read PDF: {exc}") from exc
 
-    documents[document_id] = {"kind": "pdf", "filename": file.filename, "text": text}
-    return {"document_id": document_id, "filename": file.filename, "pages": len(reader.pages)}
+    np.savez_compressed(DATA_DIR / f"{document_id}_embeddings.npz", embeddings=embeddings)
+    (DATA_DIR / f"{document_id}_chunks.json").write_text(
+        json.dumps(chunks, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    documents[document_id] = {
+        "kind": "pdf",
+        "filename": file.filename,
+        "chunks": chunks,
+        "embeddings": embeddings,
+    }
+    return {
+        "document_id": document_id,
+        "filename": file.filename,
+        "pages": len(reader.pages),
+        "chunks": len(chunks),
+    }
 
 
 @app.post("/upload/excel")
@@ -184,12 +262,24 @@ def query_pdf(request: QueryRequest):
     if not question:
         raise HTTPException(status_code=400, detail="A question is required")
 
-    prompt = (
-        "Answer the question using only the supplied document. "
-        "If the document does not contain the answer, say so clearly.\n\n"
-        f"DOCUMENT:\n{document['text'][:120000]}\n\nQUESTION:\n{question}"
+    top_k = max(1, int(os.getenv("RAG_TOP_K", "5")))
+    retrieved = retrieve_chunks(document, question, top_k)
+    context = "\n\n".join(
+        f"[Page {item['page']}]\n{item['text']}" for item in retrieved
     )
-    return {"answer": gemini_text(prompt)}
+    prompt = (
+        "You are a document Q&A assistant. Answer using only the retrieved context below. "
+        "Cite relevant page numbers. If the context does not contain the answer, say "
+        "\"I don't know\" and do not add unsupported information.\n\n"
+        f"RETRIEVED CONTEXT:\n{context}\n\nQUESTION:\n{question}"
+    )
+    return {
+        "answer": gemini_text(prompt),
+        "retrieved_chunks": [
+            {"page": item["page"], "score": item["score"], "text": item["text"]}
+            for item in retrieved
+        ],
+    }
 
 
 @app.post("/query/excel")

@@ -2,7 +2,7 @@
 
 A Streamlit application backed by FastAPI for querying PDF and Excel documents.
 
-- PDF documents are extracted to text and answered using Gemini.
+- PDF documents use a RAG pipeline: text chunking, Gemini embeddings, vector similarity retrieval, and answer generation.
 - Excel workbooks are loaded into temporary SQLite tables.
 - Users can enter read-only SQLite SQL directly or describe a question in natural language.
 - Gemini can translate natural-language questions into SQLite SQL and explain query results.
@@ -14,8 +14,10 @@ The Gemini integration uses Google's OpenAI-compatible API endpoint.
 ### PDF
 
 - Upload a `.pdf` file.
-- Extract text from the PDF pages.
-- Ask Gemini a question grounded in the extracted document text.
+- Extract text from PDF pages.
+- Split text into overlapping chunks and generate Gemini embeddings.
+- Embed the question and retrieve the most relevant chunks.
+- Send retrieved chunks and page references to Gemini for a grounded answer.
 - Receive an answer in the Streamlit interface.
 
 ### Excel
@@ -36,6 +38,7 @@ Direct SQL execution is restricted to `SELECT` and `WITH` statements. Write and 
 - **Data:** pandas, openpyxl, xlrd, SQLite
 - **PDF parsing:** pypdf
 - **AI:** Gemini through Google's OpenAI-compatible API
+- **RAG retrieval:** NumPy cosine similarity over locally stored embeddings
 - **HTTP client:** OpenAI Python SDK
 
 ## Project structure
@@ -124,10 +127,12 @@ Edit `.env` and provide a valid key:
 ```dotenv
 GEMINI_API_KEY=your_api_key_here
 GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_EMBEDDING_MODEL=gemini-embedding-001
 GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+RAG_TOP_K=5
 ```
 
-`GEMINI_BASE_URL` is optional because the backend has the same default value. `GEMINI_MODEL` is optional because the backend defaults to `gemini-3.5-flash-lite`.
+`GEMINI_BASE_URL` is optional because the backend has the same default value. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`, `GEMINI_EMBEDDING_MODEL` defaults to `gemini-embedding-001`, and `RAG_TOP_K` defaults to `5`.
 
 > Never commit `.env` or paste a real API key into source code or documentation. The key should be revoked and rotated if it is exposed.
 
@@ -171,7 +176,7 @@ API_URL=http://localhost:8000
 4. Enter a question.
 5. Select **Ask Gemini**.
 
-The answer is generated from the extracted PDF text. This application does not provide a persistent vector database or retrieval pipeline.
+The answer is generated from the PDF chunks most similar to the question. Retrieved chunks are selected using cosine similarity against Gemini embeddings and returned with page references and scores.
 
 ### Excel natural-language workflow
 
